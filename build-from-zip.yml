@@ -1,0 +1,112 @@
+# Builds ZTUN on a clean runner: sing-box from the pinned tag, then the release APK with R8.
+# No repository secrets are needed. GITHUB_TOKEN is provided by Actions and used to publish the release.
+name: build-from-zip
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Pinned so a rebuild is reproducible. Changing either means the APK ships a different engine.
+  SINGBOX_VERSION: v1.14.9
+  GO_VERSION: '1.27.5'
+  # Public half of the Ed25519 key that signs servers.json. Public by design: the app pins it.
+  ZTUN_CLOUD_PUBLIC_KEY: OvZbQC4HVFcbLF4ZcBE3J+vyZpp7OH9iK2TJYHhIfnQ=
+  APP_VERSION_NAME: '1.0.0'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the project
+        run: |
+          set -euo pipefail
+          test -f ztun-project.zip
+          unzip -q ztun-project.zip -d .
+          test -f settings.gradle.kts
+          test -f gradlew
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build sing-box ${{ env.SINGBOX_VERSION }} for android/arm64
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${SINGBOX_VERSION}" https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+          mkdir -p "${GITHUB_WORKSPACE}/core-engine/src/main/jniLibs/arm64-v8a"
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags "-s -w" \
+            -o "${GITHUB_WORKSPACE}/core-engine/src/main/jniLibs/arm64-v8a/libsingbox.so" ./cmd/sing-box
+          file "${GITHUB_WORKSPACE}/core-engine/src/main/jniLibs/arm64-v8a/libsingbox.so"
+          readelf -lW "${GITHUB_WORKSPACE}/core-engine/src/main/jniLibs/arm64-v8a/libsingbox.so" | grep LOAD
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Cloud manifest public key
+        run: printf 'ztun.cloud.publicKey=%s\n' "${ZTUN_CLOUD_PUBLIC_KEY}" > key.properties
+
+      - name: Give Gradle real memory
+        run: sed -i 's/-Xmx900m/-Xmx3g/' gradle.properties
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Name the artifact
+        run: |
+          TAG="v${APP_VERSION_NAME}-build${GITHUB_RUN_NUMBER}"
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/ZTUN-${TAG}-arm64-release.apk"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZTUN-${{ env.TAG }}-arm64-release
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish release with the APK attached
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: ZTUN ${{ env.APP_VERSION_NAME }} (${{ env.TAG }})
+          body: |
+            ZTUN ${{ env.APP_VERSION_NAME }}, arm64-v8a, signed with the Android debug key so it installs without extra setup.
+            Engine: sing-box ${{ env.SINGBOX_VERSION }}, built from source in this run (CGO_ENABLED=0, android/arm64, 16 KB page aligned).
+          files: out/*.apk
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
