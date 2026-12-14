@@ -39,13 +39,23 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install platform and build-tools
+      # ubuntu-latest already ships the Android SDK (ANDROID_HOME=/usr/local/lib/android/sdk).
+      # android-actions/setup-android@v3 is NOT used: it tries to install a package literally named
+      # "tools" that no longer exists and exits 1. We drive sdkmanager directly instead.
+      - name: Install Android platform and build-tools
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platform-tools" "platforms;android-37.1" "build-tools;37.0.0"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="$(find "$SDK/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort | tail -1)"
+          if [ -z "${SDKM}" ]; then
+            echo "no sdkmanager under $SDK"; ls -la "$SDK" || true; exit 1
+          fi
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          # What the project needs: compileSdk 37 minor 1 and build-tools 37.0.0 (AGP 9.5.3).
+          "$SDKM" --install "platform-tools" "platforms;android-37.1" "build-tools;37.0.0"
+          echo "=== platforms and build-tools now present ==="
+          "$SDKM" --list_installed | grep -E "platforms;|build-tools;" || true
 
       - name: Set up Go
         uses: actions/setup-go@v5
