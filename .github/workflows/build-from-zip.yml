@@ -87,7 +87,10 @@ jobs:
         run: printf 'ztun.cloud.publicKey=%s\n' "${ZTUN_CLOUD_PUBLIC_KEY}" > key.properties
 
       - name: Give Gradle real memory
-        run: sed -i 's/-Xmx900m/-Xmx3g/' gradle.properties
+        run: |
+          sed -i 's/-Xmx900m/-Xmx3g/' gradle.properties
+          sed -i 's/-XX:MaxMetaspaceSize=384m/-XX:MaxMetaspaceSize=1g/' gradle.properties
+          grep -n 'org.gradle.jvmargs' gradle.properties
 
       - name: Build release APK
         run: |
